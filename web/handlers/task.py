@@ -15,6 +15,7 @@ from tornado.iostream import StreamClosedError
 from tornado.web import HTTPError, authenticated
 
 import config
+from libs import net_guard
 from libs.funcs import Cal, Pusher
 from libs.parse_url import parse_url
 from web.handlers.base import BaseHandler, logger_web_handler
@@ -348,16 +349,18 @@ class TaskRunHandler(BaseHandler):
 
             pushsw = json.loads(task["pushsw"])
             newontime = json.loads(task["newontime"])
-            pushertool = Pusher(self.db, sql_session=sql_session)
+            subject = net_guard.subject_of(self.current_user)
+            pushertool = Pusher(self.db, sql_session=sql_session, subject=subject)
             caltool = Cal()
-
             try:
                 # 获取初始代理设置（任务编辑页设置的代理）
                 url = parse_url(env["variables"].get("_proxy", ""))
                 if not url:
                     # 如果任务编辑页没有设置代理，使用默认方式执行
                     # 在执行过程中，env['variables']['_proxy'] 可能会被修改
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env)
+                    new_env, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, subject=subject
+                    )
                 else:
                     # 使用任务编辑页设置的初始代理开始执行
                     # 但在执行过程中，可能会通过修改 env['variables']['_proxy'] 来改变代理
@@ -368,7 +371,9 @@ class TaskRunHandler(BaseHandler):
                         "username": url["username"],
                         "password": url["password"],
                     }
-                    new_env, _ = await self.fetcher.do_fetch(fetch_tpl, env, [proxy])
+                    new_env, _ = await self.fetcher.do_fetch(
+                        fetch_tpl, env, [proxy], subject=subject
+                    )
 
                 # 在任务完成后，new_env['variables'] 中将包含最后使用的 _proxy 值
             except Exception as e:
@@ -545,6 +550,9 @@ class TaskLogDelHandler(BaseHandler):
     @authenticated
     async def post(self, taskid):
         # user = self.current_user
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -703,6 +711,9 @@ class TaskSetTimeHandler(BaseHandler):
 
     @authenticated
     async def post(self, taskid):
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         log = "设置成功"
         try:
             envs = {}
@@ -768,7 +779,9 @@ class TaskGroupHandler(BaseHandler):
     @authenticated
     async def get(self, taskid):
         user = self.current_user
-        group_now = (await self.db.task.get(taskid, fields=("_groups",)))["_groups"]
+        group_now = self.check_permission(
+            await self.db.task.get(taskid, fields=("userid", "_groups")), "r"
+        )["_groups"]
         _groups = []
         for task in await self.db.task.list(
             user["id"], fields=("_groups",), limit=None
@@ -785,6 +798,9 @@ class TaskGroupHandler(BaseHandler):
 
     @authenticated
     async def post(self, taskid):
+        self.check_permission(
+            await self.db.task.get(taskid, fields=("userid",)), "w"
+        )
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -810,6 +826,8 @@ class TaskGroupHandler(BaseHandler):
 class TasksDelHandler(BaseHandler):
     @authenticated
     async def post(self, userid):  # pylint: disable=unused-argument
+        # 异常分支的日志会引用 taskid，进入循环前先给出初值
+        taskid = None
         try:
             # user = self.current_user
             envs = {}
@@ -845,13 +863,22 @@ class TasksDelHandler(BaseHandler):
                         if new_group == "":
                             new_group = "None"
                         for taskid in taskids:
+                            self.check_permission(
+                                await self.db.task.get(
+                                    taskid,
+                                    fields=("id", "userid"),
+                                    sql_session=sql_session,
+                                ),
+                                "w",
+                            )
                             await self.db.task.mod(
-                                taskid, groups=new_group, sql_session=sql_session
+                                taskid, _groups=new_group, sql_session=sql_session
                             )
 
                 await self.finish(
                     '<h1 class="alert alert-success text-center">操作成功</h1>'
                 )
+                return
             raise Exception("taskids not found!")
         except Exception as e:
             logger_web_handler.error(

@@ -20,7 +20,7 @@ from tornado import gen, iostream
 from tornado.web import authenticated
 
 import config
-from libs import mcrypto as crypto
+from libs import mcrypto as crypto, net_guard
 from libs.funcs import Pusher
 from web.handlers.base import BaseHandler, logger_web_handler
 
@@ -44,10 +44,12 @@ def tostr(s):
 class UserRegPush(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         await self.render('user_register_pusher.html', userid=userid)
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         envs = {}
         for key in self.request.body_arguments:
             envs[key] = self.get_body_arguments(key)
@@ -148,7 +150,7 @@ class UserRegPush(BaseHandler):
 
         else:
             try:
-                f = Pusher(self.db)
+                f = Pusher(self.db, subject=net_guard.subject_of(self.current_user))
                 t = datetime.datetime.now().strftime('%y-%m-%d %H:%M:%S')
 
                 if barkurl != "":
@@ -156,7 +158,7 @@ class UserRegPush(BaseHandler):
                     if r == 'True':
                         log = "Bark 已推送, 请检查是否收到\r\n"
                     else:
-                        log = "Bark 推送失败, 失败原因: {r}\r\n"
+                        log = f"Bark 推送失败, 失败原因: {r}\r\n"
                 else:
                     log = "BarkUrl 未填写完整\r\n"
 
@@ -233,6 +235,7 @@ class UserRegPush(BaseHandler):
 class UserRegPushSw(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         tasks = []
         for task in await self.db.task.list(userid, fields=('id', 'tplid', 'note', 'disabled', 'ctime', 'pushsw'), limit=None):
             tpl = await self.db.tpl.get(task['tplid'], fields=('id', 'userid', 'sitename', 'siteurl', 'banner', 'note'))
@@ -271,6 +274,7 @@ class UserRegPushSw(BaseHandler):
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         try:
             async with self.db.transaction() as sql_session:
                 tasks = []
@@ -685,6 +689,7 @@ class UserPushShowPvar(BaseHandler):
 class CustomPusherHandler(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         diypusher = (await self.db.user.get(userid, fields=('diypusher',)))['diypusher']
         diypusher = json.loads(diypusher) if (diypusher != '') else {'mode': 'GET'}
         await self.render('user_register_cus_pusher.html', userid=userid, diypusher=diypusher)
@@ -692,11 +697,12 @@ class CustomPusherHandler(BaseHandler):
 
     @authenticated
     async def post(self, userid):
+        self.check_userid(userid)
         try:
             envs = {}
             for k, _ in self.request.body_arguments.items():
                 envs[k] = self.get_body_argument(k)
-            req = Pusher(self.db)
+            req = Pusher(self.db, subject=net_guard.subject_of(self.current_user))
             log = ''
             now = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
             tmp = await req.cus_pusher_send(envs , '推送测试', now)
@@ -723,6 +729,7 @@ class CustomPusherHandler(BaseHandler):
 class UserSetNewPWDHandler(BaseHandler):
     @authenticated
     async def get(self, userid):
+        self.check_userid(userid)
         email = (await self.db.user.get(userid, fields=('email',)))['email']
         await self.render('user_setnewpwd.html', userid=userid, usermail=email)
         return
